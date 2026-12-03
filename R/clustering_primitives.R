@@ -340,3 +340,62 @@ hm_elbow <- function(
   )
 
 }
+
+#' Clustering with automatic completeness gate
+#'
+#' Runs \code{hm_check_completeness()} before clustering and aborts
+#' if joint completeness falls below \code{threshold}.
+#'
+#' @param hm         Object of class \code{hm}.
+#' @param layers     Character vector of layer names to cluster on.
+#' @param k          Number of clusters.
+#' @param threshold  Minimum fraction of complete cells required (default 0.5).
+#' @param ...        Additional arguments passed to \code{hm_cluster()}.
+#'
+#' @return Result of \code{hm_cluster()} if the check passes.
+#'
+#' @seealso \code{\link{hm_check_completeness}}
+#' @export
+hm_cluster_safe <- function(
+    hm,
+    layers,
+    k,
+    threshold = 0.5,
+    ...
+) {
+
+  #--- Run the completeness check (silent verdict handled here) -------------
+  diag <- hm_check_completeness(hm, layers = layers, threshold = threshold,
+                                plot = FALSE)
+
+  #--- Print a compact summary always -----------------------------------------
+  message(sprintf(
+    "Completeness check: %.1f%% of cells complete across %d layers (threshold: %.0f%%).",
+    diag$frac_complete * 100, length(layers), threshold * 100
+  ))
+
+  #--- Hard stop if below threshold -------------------------------------------
+  if (diag$frac_complete < threshold) {
+
+    # Find the worst offending layer to give actionable feedback
+    worst_layer <- diag$per_layer$Layer[which.min(diag$per_layer$Coverage_pct)]
+
+    stop(sprintf(
+      paste0(
+        "Clustering aborted joint completeness %.1f%% is below threshold %.0f%%.\n",
+        "  Worst single layer : %s (%.1f%% coverage)\n",
+        "  Tip: run hm_check_completeness() with plot = TRUE for the full diagnostic."
+      ),
+      diag$frac_complete * 100,
+      threshold * 100,
+      worst_layer,
+      min(diag$per_layer$Coverage_pct)
+    ))
+
+  }
+
+  #--- All good proceed with clustering -------------------------------------
+  message("Completeness check passed. Starting clustering...")
+  hm_cluster(hm, layers = layers, k = k, ...)
+
+}

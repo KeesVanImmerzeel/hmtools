@@ -1,7 +1,7 @@
 Package: hmtools
 Type: Package
 Title: Tools for Creating and Analysing Habitat Maps from Raster Data
-Version: 2026.08.18
+Version: 2026.12.03
 Authors@R: 
     person(given = "Kees",
            family = "van Immerzeel",
@@ -15,6 +15,8 @@ Description: Provides an S3 class ('hm') and a set of functions for building,
     for statistical modelling. Clustering workflows are supported through
     k-means helpers including elbow-curve analysis for selecting the number of
     clusters.
+Depends:
+    R (>= 4.1.0)
 License: Artistic-2.0
 Encoding: UTF-8
 RoxygenNote: 7.3.3
