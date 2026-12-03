@@ -1,0 +1,2101 @@
+#------------------------------------------------------------------------------
+#* k-means clustering
+#------------------------------------------------------------------------------
+#* Example:
+#*
+#* km <- hm_kmeans(
+#*   hm,
+#*   vars = c(
+#*    "AHN",
+#*    "Slope",
+#*    "Bodem_ID",
+#*    "Landgebruik_ID"
+#*   ),
+#*   k = 12
+#*   )
+#*
+#------------------------------------------------------------------------------
+
+hm_kmeans <- function(
+    hm,
+    vars = NULL,
+    k = 10,
+    scale_data = TRUE,
+    remove_xy = TRUE
+) {
+
+  df <- hm_to_dataframe(hm)
+
+  if(remove_xy) {
+    df <- df |>
+      dplyr::select(
+        -dplyr::any_of(
+          c("X","Y","CellID")
+        )
+      )
+  }
+
+  if(is.null(vars)) {
+    vars <- names(df)
+  }
+
+  x <- df[, vars, drop = FALSE]
+
+  x <- x |>
+    tidyr::drop_na()
+
+  if(scale_data) {
+    x <- scale(x)
+  }
+
+  stats::kmeans(
+    x,
+    centers = k
+  )
+}
+
+
+#------------------------------------------------------------------------------
+#* Creates a raster with cluster numbers.
+#------------------------------------------------------------------------------
+# Voorbeeld
+#km <- hm_kmeans(
+#  hm,
+#  vars = c(
+#    "AHN",
+#    "Landgebruik_ID",
+#    "Bodem_ID"
+#  ),
+#  k = 15
+#)
+
+#r_cluster <- hm_kmeans_raster(
+#  hm,
+#  km,
+#  vars = c(
+#    "AHN",
+#    "Landgebruik_ID",
+#    "Bodem_ID"
+#  )
+#)
+
+# terra::plot(r_cluster)
+
+hm_kmeans_raster <- function(
+    hm,
+    km,
+    vars
+) {
+
+  df <- hm_to_dataframe(hm)
+
+  complete <- stats::complete.cases(
+    df[, vars]
+  )
+
+  r <- hm$rasters[[1]]
+
+  values <- rep(
+    NA_integer_,
+    terra::ncell(r)
+  )
+
+  values[df$CellID[complete]] <-
+    km$cluster
+
+  terra::values(r) <- values
+
+  names(r) <- "Cluster"
+
+  r
+}
+
+#------------------------------------------------------------------------------
+# Create a summary of clusters
+#------------------------------------------------------------------------------
+
+hm_cluster_summary <- function(
+    hm,
+    km,
+    vars
+) {
+
+  df <- hm_to_dataframe(hm)
+
+  complete <- complete.cases(
+    df[, vars]
+  )
+
+  tmp <- df[complete, vars]
+
+  tmp$Cluster <- km$cluster
+
+  tmp |>
+    dplyr::group_by(Cluster) |>
+    dplyr::summarise(
+      dplyr::across(
+        everything(),
+        mean,
+        na.rm = TRUE
+      )
+    )
+
+}
+
+#==============================================================================
+# hm_create
+#
+# Create an hm object from a vector layer and a reference raster.
+#
+# INPUT
+#   shp            terra::SpatVector or filename
+#   raster         terra::SpatRaster or filename
+#   add_helpers    Create X, Y and CellID layers
+#
+# OUTPUT
+#   object of class "hm"
+#==============================================================================
+#' Create an hm object
+#'
+#' Rasterizes all attributes from a vector layer onto a reference raster.
+#'
+#' @param shp Vector layer or filename.
+#' @param raster Reference raster or filename.
+#' @param add_helpers Add X, Y and CellID layers.
+#'
+#' @return Object of class \code{hm}.
+#'
+#' @export
+hm_create <- function(
+    shp,
+    raster,
+    add_helpers = TRUE
+) {
+
+  #----------------------------------------------------------------------------
+  # Read inputs when filenames are supplied
+  #----------------------------------------------------------------------------
+  if (is.character(shp)) {
+    shp <- terra::vect(shp)
+  }
+
+  if (is.character(raster)) {
+    raster <- terra::rast(raster)
+  }
+
+  stopifnot(
+    inherits(shp, "SpatVector"),
+    inherits(raster, "SpatRaster")
+  )
+
+  #----------------------------------------------------------------------------
+  # Rasterize all attributes
+  #----------------------------------------------------------------------------
+  res <- rasterize_attributes(
+    shp,
+    raster
+  )
+
+  rasters <- res$rasters
+
+  #----------------------------------------------------------------------------
+  # Add helper layers
+  #----------------------------------------------------------------------------
+  if (add_helpers) {
+
+    helper_layers <- create_helper_layers(
+      raster
+    )
+
+    rasters <- c(
+      rasters,
+      helper_layers
+    )
+
+    helper_info <- data.frame(
+      Layer = c(
+        "X",
+        "Y",
+        "CellID"
+      ),
+      Type = "helper",
+      SourceField = "generated",
+      stringsAsFactors = FALSE
+    )
+
+    layer_info <- rbind(
+      res$layer_info,
+      helper_info
+    )
+
+  } else {
+
+    layer_info <- res$layer_info
+
+  }
+
+  #----------------------------------------------------------------------------
+  # Statistics
+  #----------------------------------------------------------------------------
+  statistics <- create_layer_statistics(
+    rasters
+  )
+
+  #----------------------------------------------------------------------------
+  # Metadata
+  #----------------------------------------------------------------------------
+  metadata <- list(
+    crs        = terra::crs(raster),
+    extent     = terra::ext(raster),
+    resolution = terra::res(raster),
+    nrow       = nrow(raster),
+    ncol       = ncol(raster),
+    ncell      = terra::ncell(raster),
+    nlayers    = terra::nlyr(rasters),
+    created    = Sys.time()
+  )
+
+  #----------------------------------------------------------------------------
+  # Store wrapped rasters
+  #----------------------------------------------------------------------------
+  rasters_wrapped <- terra::wrap(
+    rasters
+  )
+
+  #----------------------------------------------------------------------------
+  # Create hm object
+  #----------------------------------------------------------------------------
+  return(
+    new_hm(
+      rasters    = rasters_wrapped,
+      layer_info = layer_info,
+      lookups    = res$lookups,
+      statistics = statistics,
+      attributes = terra::values(shp),
+      metadata   = metadata
+    )
+  )
+
+}
+
+
+
+#==============================================================================
+# Write an hm object to disk
+#------------------------------------------------------------------------------
+# INPUT
+#   hm   : hm object
+#   file : output RDS file
+#
+# EXAMPLE
+#   hm_write(
+#     hm,
+#     "my_hm.rds"
+#   )
+#==============================================================================
+
+#' Write an hm object
+#'
+#' Save an hm object as an RDS file.
+#'
+#' @param hm Object of class \code{hm}.
+#' @param file Output filename.
+#'
+#' @return Invisibly returns the filename.
+#'
+#' @export
+hm_write <- function(
+    hm,
+    file
+) {
+
+  stopifnot(
+    inherits(hm, "hm")
+  )
+
+  if(missing(file)) {
+
+    stop(
+      "Argument 'file' is missing."
+    )
+
+  }
+
+  #--------------------------------------------------------------------------
+  # Ensure rasters are packed before saving
+  #--------------------------------------------------------------------------
+  x <- hm
+
+  if(
+    inherits(
+      x$rasters,
+      "SpatRaster"
+    )
+  ) {
+
+    x$rasters <- terra::wrap(
+      x$rasters
+    )
+
+  }
+
+  saveRDS(
+    x,
+    file = file
+  )
+
+  invisible(file)
+
+}
+
+#==============================================================================
+# Read an hm object from disk
+#------------------------------------------------------------------------------
+# INPUT
+#   file   : RDS file
+#   unwrap : automatically unwrap raster layers
+#
+# EXAMPLE
+#   hm <- hm_read(
+#     "my_hm.rds"
+#   )
+#==============================================================================
+
+#' Read an hm object
+#'
+#' Read an hm object written with \code{hm_write()}.
+#'
+#' @param file RDS filename.
+#' @param unwrap Logical. Automatically unwrap raster layers.
+#'
+#' @return Object of class \code{hm}.
+#'
+#' @export
+hm_read <- function(
+    file,
+    unwrap = TRUE
+) {
+
+  if(!file.exists(file)) {
+
+    stop(
+      sprintf(
+        "File does not exist: %s",
+        file
+      )
+    )
+
+  }
+
+  x <- readRDS(
+    file
+  )
+
+  if(
+    !inherits(
+      x,
+      "hm"
+    )
+  ) {
+
+    stop(
+      sprintf(
+        "File '%s' does not contain an hm object.",
+        file
+      )
+    )
+
+  }
+
+  if(
+    unwrap &&
+    !is.null(x$rasters)
+  ) {
+
+    if(
+      unwrap &&
+      !inherits(
+        x$rasters,
+        "SpatRaster"
+      )
+    ) {
+
+      x$rasters <- terra::unwrap(
+        x$rasters
+      )
+
+    }
+
+  }
+
+  x
+
+}
+
+#' Check whether rasters are wrapped
+#'
+#' @param hm Object of class \code{hm}.
+#'
+#' @return Logical.
+#'
+#' @export
+is_hm_wrapped <- function(hm) {
+
+  stopifnot(
+    inherits(hm, "hm")
+  )
+
+  inherits(
+    hm$rasters,
+    "PackedSpatRaster"
+  )
+
+}
+
+#' Wrap raster layers
+#'
+#' @param hm Object of class \code{hm}.
+#'
+#' @return hm object.
+#'
+#' @export
+hm_wrap <- function(hm) {
+
+  stopifnot(
+    inherits(hm, "hm")
+  )
+
+  if(
+    inherits(
+      hm$rasters,
+      "SpatRaster"
+    )
+  ) {
+
+    hm$rasters <- terra::wrap(
+      hm$rasters
+    )
+
+  }
+
+  hm
+
+}
+
+#' Unwrap raster layers
+#'
+#' @param hm Object of class \code{hm}.
+#'
+#' @return hm object.
+#'
+#' @export
+hm_unwrap <- function(hm) {
+
+  stopifnot(
+    inherits(hm, "hm")
+  )
+
+  if(
+    inherits(
+      hm$rasters,
+      "PackedSpatRaster"
+    )
+  ) {
+
+    hm$rasters <- terra::unwrap(
+      hm$rasters
+    )
+
+  }
+
+  hm
+
+}
+
+#==============================================================================
+# Convert hm object to a data.frame (machine-learning table)
+#------------------------------------------------------------------------------
+# One row    = one raster cell
+# One column = one raster layer
+#
+# INPUT
+#   hm          : hm object
+#   remove_na   : Remove rows where all non-helper variables are NA
+#   decode_ids  : Convert categorical ID fields back to text
+#   include_xy  : Include X, Y and CellID helper fields
+#
+# OUTPUT
+#   data.frame
+#
+# EXAMPLE
+#   df <- hm_to_dataframe(hm)
+#==============================================================================
+
+#' Convert an hm object to a data.frame
+#'
+#' @param hm Object of class \code{hm}.
+#' @param remove_na Remove cells where all non-helper variables are NA.
+#' @param decode_ids Decode categorical IDs using lookup tables.
+#' @param include_xy Include helper layers X, Y and CellID.
+#'
+#' @return data.frame.
+#'
+#' @export
+hm_to_dataframe <- function(
+    hm,
+    remove_na  = TRUE,
+    decode_ids = FALSE,
+    include_xy = TRUE
+) {
+
+  stopifnot(
+    inherits(hm, "hm")
+  )
+
+  rasters <- hm_as_raster(hm)
+
+  df <- as.data.frame(
+    rasters,
+    xy     = FALSE,
+    cells  = FALSE,
+    na.rm  = FALSE
+  )
+
+  #----------------------------------------------------------------------------
+  # Remove rows where all non-helper variables are NA
+  #----------------------------------------------------------------------------
+  if(remove_na) {
+
+    helper_cols <- c(
+      "X",
+      "Y",
+      "CellID"
+    )
+
+    test_cols <- setdiff(
+      names(df),
+      helper_cols
+    )
+
+    keep <- rowSums(
+      !is.na(
+        df[, test_cols, drop = FALSE]
+      )
+    ) > 0
+
+    df <- df[
+      keep,
+      ,
+      drop = FALSE
+    ]
+
+  }
+
+  #----------------------------------------------------------------------------
+  # Decode categorical values
+  #----------------------------------------------------------------------------
+  if(
+    decode_ids &&
+    "lookups" %in% names(hm)
+  ) {
+
+    for(lut_name in names(hm$lookups)) {
+
+      id_field <- paste0(
+        lut_name,
+        "_ID"
+      )
+
+      if(id_field %in% names(df)) {
+
+        lut <- hm$lookups[[lut_name]]
+
+        idx <- match(
+          df[[id_field]],
+          lut$Code
+        )
+
+        df[[lut_name]] <- lut$Text[idx]
+
+      }
+
+    }
+
+  }
+
+  #----------------------------------------------------------------------------
+  # Remove coordinates if requested
+  #----------------------------------------------------------------------------
+  if(!include_xy) {
+
+    df <- dplyr::select(
+      df,
+      -dplyr::any_of(
+        c(
+          "X",
+          "Y",
+          "CellID"
+        )
+      )
+    )
+
+  }
+
+  df
+
+}
+
+#==============================================================================
+# Return raster stack
+#------------------------------------------------------------------------------
+# Automatically unwraps PackedSpatRaster objects.
+#
+# EXAMPLE
+#   r <- hm_as_raster(hm)
+#==============================================================================
+
+#' Return raster layers
+#'
+#' Returns all raster layers as a \code{SpatRaster}.
+#'
+#' @param hm Object of class \code{hm}.
+#'
+#' @return SpatRaster.
+#'
+#' @export
+hm_as_raster <- function(
+    hm
+) {
+
+  stopifnot(
+    inherits(hm, "hm")
+  )
+
+  rasters <- hm$rasters
+
+  if(
+    inherits(
+      rasters,
+      "PackedSpatRaster"
+    )
+  ) {
+
+    rasters <- terra::unwrap(
+      rasters
+    )
+
+  }
+
+  rasters
+
+}
+
+#==============================================================================
+# Return a single raster layer
+#------------------------------------------------------------------------------
+#
+# EXAMPLE
+#   ahn <- hm_get_layer(
+#     hm,
+#     "AHN"
+#   )
+#==============================================================================
+
+#' Return a single raster layer
+#'
+#' @param hm Object of class \code{hm}.
+#' @param layer Layer name.
+#'
+#' @return SpatRaster with one layer.
+#'
+#' @export
+hm_get_layer <- function(
+    hm,
+    layer
+) {
+
+  stopifnot(
+    inherits(hm, "hm")
+  )
+
+  rasters <- hm_as_raster(
+    hm
+  )
+
+  if(
+    !(layer %in% names(rasters))
+  ) {
+
+    stop(
+      sprintf(
+        "Layer '%s' does not exist.",
+        layer
+      )
+    )
+
+  }
+
+  rasters[[layer]]
+
+}
+
+#==============================================================================
+# Return a subset of raster layers
+#------------------------------------------------------------------------------
+#
+# EXAMPLE
+#   r <- hm_get_layers(
+#     hm,
+#     c(
+#       "AHN",
+#       "Slope",
+#       "Landgebruik_ID"
+#     )
+#   )
+#==============================================================================
+
+#' Return multiple raster layers
+#'
+#' @param hm Object of class \code{hm}.
+#' @param layers Character vector with layer names.
+#'
+#' @return SpatRaster.
+#'
+#' @export
+hm_get_layers <- function(
+    hm,
+    layers
+) {
+
+  stopifnot(
+    inherits(hm, "hm")
+  )
+
+  rasters <- hm_as_raster(
+    hm
+  )
+
+  missing_layers <- setdiff(
+    layers,
+    names(rasters)
+  )
+
+  if(length(missing_layers) > 0) {
+
+    stop(
+      sprintf(
+        "Unknown layer(s): %s",
+        paste(
+          missing_layers,
+          collapse = ", "
+        )
+      )
+    )
+
+  }
+
+  rasters[[layers]]
+
+}
+#==============================================================================
+# Prepare data for clustering
+#------------------------------------------------------------------------------
+.prepare_cluster_data <- function(
+    hm,
+    vars,
+    scale_data = TRUE,
+    remove_xy  = TRUE
+) {
+
+  df <- hm_to_dataframe(
+    hm,
+    remove_na = TRUE
+  )
+
+  if(remove_xy) {
+
+    df <- dplyr::select(
+      df,
+      -dplyr::any_of(
+        c(
+          "X",
+          "Y",
+          "CellID"
+        )
+      )
+    )
+
+  }
+
+  if(is.null(vars)) {
+
+    vars <- names(df)
+
+  }
+
+  missing_vars <- setdiff(
+    vars,
+    names(df)
+  )
+
+  if(length(missing_vars) > 0) {
+
+    stop(
+      sprintf(
+        "Unknown variable(s): %s",
+        paste(
+          missing_vars,
+          collapse = ", "
+        )
+      )
+    )
+
+  }
+
+  x <- df[, vars, drop = FALSE]
+
+  complete <- stats::complete.cases(x)
+
+  x <- x[complete, , drop = FALSE]
+
+  if(scale_data) {
+
+    x <- scale(x)
+
+  }
+
+  list(
+    data     = x,
+    complete = complete,
+    vars     = vars
+  )
+
+}
+
+
+#' K-means clustering
+#'
+#' @param hm hm object.
+#' @param vars Variables to use.
+#' @param k Number of clusters.
+#' @param scale_data Scale variables.
+#' @param remove_xy Remove X,Y,CellID.
+#'
+#' @return Object returned by stats::kmeans().
+#'
+#' @export
+hm_kmeans <- function(
+    hm,
+    vars       = NULL,
+    k          = 10,
+    scale_data = TRUE,
+    remove_xy  = TRUE
+) {
+
+  inp <- .prepare_cluster_data(
+    hm         = hm,
+    vars       = vars,
+    scale_data = scale_data,
+    remove_xy  = remove_xy
+  )
+
+  km <- stats::kmeans(
+    x       = inp$data,
+    centers = k
+  )
+
+  km$variables <- inp$vars
+
+  km
+
+}
+
+#' Create cluster raster
+#'
+#' @param hm hm object.
+#' @param km Result from hm_kmeans().
+#'
+#' @return SpatRaster.
+#'
+#' @export
+hm_kmeans_raster <- function(
+    hm,
+    km
+) {
+
+  vars <- km$variables
+
+  df <- hm_to_dataframe(
+    hm,
+    remove_na = TRUE
+  )
+
+  complete <- stats::complete.cases(
+    df[, vars, drop = FALSE]
+  )
+
+  template <- hm_get_layer(
+    hm,
+    names(
+      hm_as_raster(hm)
+    )[1]
+  )
+
+  values <- rep(
+    NA_integer_,
+    terra::ncell(template)
+  )
+
+  values[
+    df$CellID[complete]
+  ] <- km$cluster
+
+  terra::values(
+    template
+  ) <- values
+
+  names(template) <- "Cluster"
+
+  template
+
+}
+
+#' Summarize clusters
+#'
+#' @param hm hm object.
+#' @param km Result from hm_kmeans().
+#'
+#' @return data.frame.
+#'
+#' @export
+hm_cluster_summary <- function(
+    hm,
+    km
+) {
+
+  vars <- km$variables
+
+  df <- hm_to_dataframe(
+    hm,
+    remove_na = TRUE
+  )
+
+  complete <- stats::complete.cases(
+    df[, vars, drop = FALSE]
+  )
+
+  tmp <- df[
+    complete,
+    vars,
+    drop = FALSE
+  ]
+
+  tmp$Cluster <- km$cluster
+
+  res <- tmp |>
+    dplyr::group_by(
+      Cluster
+    ) |>
+    dplyr::summarise(
+      N = dplyr::n(),
+      dplyr::across(
+        where(is.numeric),
+        mean,
+        na.rm = TRUE
+      ),
+      .groups = "drop"
+    )
+
+  res
+
+}
+
+
+
+
+#==============================================================================
+# Calculate elbow statistics for k-means clustering
+#------------------------------------------------------------------------------
+# The elbow method helps selecting an appropriate number of clusters (k).
+#
+# K-means clustering is repeated for a range of k values and the total
+# within-cluster sum of squares (WSS) is calculated for each solution.
+#
+# As k increases, WSS decreases because clusters become more homogeneous.
+# The optimal k is often found near the "elbow" in the curve, where adding
+# additional clusters yields only limited improvement.
+#
+# This function returns the underlying statistics. Results can be visualised
+# using plot() or ggplot2.
+#
+# INPUT
+#   hm         : hm object
+#   vars       : variables used for clustering
+#   k_max      : maximum number of clusters to evaluate
+#   scale_data : scale variables prior to clustering
+#
+# OUTPUT
+#   data.frame with:
+#     k    : number of clusters
+#     WSS  : total within-cluster sum of squares
+#
+# EXAMPLE
+#
+#   elbow <- hm_elbow(
+#     hm,
+#     vars = c(
+#       "AHN",
+#       "Slope",
+#       "Bodem_ID",
+#       "Landgebruik_ID"
+#     ),
+#     k_max = 20
+#   )
+#
+#   plot(
+#     elbow$k,
+#     elbow$WSS,
+#     type = "b",
+#     xlab = "Number of clusters",
+#     ylab = "Within-cluster sum of squares"
+#   )
+#
+# INTERPRETATION
+#
+#   A strong bend ("elbow") in the curve often indicates a suitable
+#   number of clusters.
+#
+#   Example:
+#
+#     k = 2 : large improvement
+#     k = 3 : large improvement
+#     k = 4 : moderate improvement
+#     k = 5 : little improvement
+#     k = 6 : little improvement
+#
+#   In this example k = 4 may be a reasonable choice.
+#
+# NOTE
+#
+#   The elbow method should be considered a guideline rather than a formal
+#   test. For environmental and hydrogeological applications it is advisable
+#   to also inspect:
+#
+#     - the resulting cluster maps
+#     - cluster summaries
+#     - spatial coherence of clusters
+#     - domain knowledge
+#
+#==============================================================================
+#' Evaluate the number of clusters using the elbow method
+#'
+#' Repeatedly performs k-means clustering for a range of cluster counts and
+#' calculates the total within-cluster sum of squares (WSS).
+#'
+#' The resulting WSS curve can be used to identify a suitable number of
+#' clusters. A strong bend ("elbow") in the curve often indicates that
+#' additional clusters provide diminishing returns.
+#'
+#' @param hm Object of class \code{hm}.
+#' @param vars Variables used for clustering.
+#' @param k_max Maximum number of clusters to evaluate.
+#' @param scale_data Logical. Scale variables before clustering.
+#'
+#' @return A data.frame containing the number of clusters (\code{k}) and
+#' corresponding within-cluster sum of squares (\code{WSS}).
+#'
+#' @seealso \code{\link{hm_kmeans}}
+#'
+#' @export
+hm_elbow <- function(
+    hm,
+    vars,
+    k_max = 20
+) {
+
+  x <- .prepare_cluster_data(
+    hm,
+    vars
+  )$data
+
+  wss <- numeric(k_max)
+
+  for(k in 1:k_max) {
+
+    km <- stats::kmeans(
+      x,
+      centers = k
+    )
+
+    wss[k] <- km$tot.withinss
+
+  }
+
+  data.frame(
+    k   = 1:k_max,
+    WSS = wss
+  )
+
+}
+#==============================================================================
+# Plot method for hm objects
+#==============================================================================
+
+#' Plot hm layers
+#'
+#' Plot one or more layers from an hm object.
+#'
+#' @param x Object of class \code{hm}.
+#' @param layers Optional character vector with layer names.
+#' @param ... Additional arguments passed to \code{terra::plot()}.
+#'
+#' @return No return value.
+#'
+#' @export
+plot.hm <- function(
+    x,
+    layers = NULL,
+    ...
+) {
+
+  stopifnot(
+    inherits(x, "hm")
+  )
+
+  rasters <- hm_as_raster(x)
+
+  if(!is.null(layers)) {
+
+    rasters <- rasters[[layers]]
+
+  }
+
+  terra::plot(
+    rasters,
+    ...
+  )
+
+  invisible(NULL)
+
+}
+
+#' Plot hm layers
+#'
+#' Convenience wrapper around \code{plot.hm()}.
+#'
+#' @param hm Object of class \code{hm}.
+#' @param layers Layer names.
+#' @param ... Additional arguments passed to \code{terra::plot()}.
+#'
+#' @return No return value.
+#'
+#' @export
+hm_plot <- function(
+    hm,
+    layers = NULL,
+    ...
+) {
+
+  plot.hm(
+    x = hm,
+    layers = layers,
+    ...
+  )
+
+}
+
+#==============================================================================
+# Plot cluster raster
+#==============================================================================
+
+#' Plot k-means clusters
+#'
+#' Creates and plots a cluster raster generated from
+#' \code{hm_kmeans()}.
+#'
+#' @param hm Object of class \code{hm}.
+#' @param km Result returned by \code{hm_kmeans()}.
+#' @param ... Additional arguments passed to
+#'   \code{terra::plot()}.
+#'
+#' @return Invisibly returns the cluster raster.
+#'
+#' @export
+hm_plot_cluster <- function(
+    hm,
+    km,
+    ...
+) {
+
+  r <- hm_kmeans_raster(
+    hm,
+    km
+  )
+
+  terra::plot(
+    r,
+    ...
+  )
+
+  invisible(r)
+
+}
+
+#' Plot elbow curve
+#'
+#' Visualise within-cluster sum of squares as a function
+#' of the number of clusters.
+#'
+#' @param hm Object of class \code{hm}.
+#' @param vars Variables used for clustering.
+#' @param k_max Maximum number of clusters.
+#' @param scale_data Scale variables before clustering.
+#'
+#' @return Invisibly returns the elbow statistics.
+#'
+#' @export
+hm_elbow_plot <- function(
+    hm,
+    vars,
+    k_max = 20,
+    scale_data = TRUE
+) {
+
+  elbow <- hm_elbow(
+    hm,
+    vars       = vars,
+    k_max      = k_max,
+    scale_data = scale_data
+  )
+
+  plot(
+    elbow$k,
+    elbow$WSS,
+    type = "b",
+    pch = 16,
+    xlab = "Number of clusters",
+    ylab = "Within-cluster sum of squares"
+  )
+
+  invisible(elbow)
+
+}
+#==============================================================================
+# Print method for hm objects
+#------------------------------------------------------------------------------
+# Example:
+#
+#   hm
+#   print(hm)
+#==============================================================================
+
+#' Print an hm object
+#'
+#' @param x Object of class \code{hm}.
+#' @param ... Ignored.
+#'
+#' @return Invisibly returns \code{x}.
+#' @export
+print.hm <- function(
+    x,
+    ...
+) {
+
+  cat("\n")
+  cat("hm object\n")
+  cat("---------\n")
+
+  if("metadata" %in% names(x)) {
+
+    cat(
+      sprintf(
+        "Cells      : %s\n",
+        format(x$metadata$ncell, big.mark = ",")
+      )
+    )
+
+    cat(
+      sprintf(
+        "Layers     : %s\n",
+        x$metadata$nlayers
+      )
+    )
+
+    cat(
+      sprintf(
+        "Rows       : %s\n",
+        x$metadata$nrow
+      )
+    )
+
+    cat(
+      sprintf(
+        "Columns    : %s\n",
+        x$metadata$ncol
+      )
+    )
+
+  }
+
+  if("layer_info" %in% names(x)) {
+
+    n_numeric <- sum(
+      x$layer_info$Type == "numeric"
+    )
+
+    n_categorical <- sum(
+      x$layer_info$Type == "categorical"
+    )
+
+    n_helper <- sum(
+      x$layer_info$Type == "helper"
+    )
+
+    cat("\n")
+
+    cat(
+      sprintf(
+        "Numeric layers     : %d\n",
+        n_numeric
+      )
+    )
+
+    cat(
+      sprintf(
+        "Categorical layers : %d\n",
+        n_categorical
+      )
+    )
+
+    cat(
+      sprintf(
+        "Helper layers      : %d\n",
+        n_helper
+      )
+    )
+
+  }
+
+  cat("\n")
+
+  invisible(x)
+
+}
+
+#==============================================================================
+# Summary method for hm objects
+#------------------------------------------------------------------------------
+# Example:
+#
+#   summary(hm)
+#==============================================================================
+
+#' Summarise an hm object
+#'
+#' @param object Object of class \code{hm}.
+#' @param ... Ignored.
+#'
+#' @return Invisibly returns \code{object}.
+#' @export
+summary.hm <- function(
+    object,
+    ...
+) {
+
+  cat("\n")
+  cat("hm object summary\n")
+  cat("=================\n\n")
+
+  #----------------------------------------------------------------------------
+  # Metadata
+  #----------------------------------------------------------------------------
+  if("metadata" %in% names(object)) {
+
+    md <- object$metadata
+
+    cat("Raster information\n")
+    cat("------------------\n")
+
+    cat(
+      sprintf(
+        "Cells      : %s\n",
+        format(md$ncell, big.mark = ",")
+      )
+    )
+
+    cat(
+      sprintf(
+        "Rows       : %s\n",
+        md$nrow
+      )
+    )
+
+    cat(
+      sprintf(
+        "Columns    : %s\n",
+        md$ncol
+      )
+    )
+
+    cat(
+      sprintf(
+        "Layers     : %s\n",
+        md$nlayers
+      )
+    )
+
+    if(!is.null(md$resolution)) {
+
+      cat(
+        sprintf(
+          "Resolution : %s x %s\n",
+          md$resolution[1],
+          md$resolution[2]
+        )
+      )
+
+    }
+
+    if(!is.null(md$crs)) {
+
+      cat(
+        sprintf(
+          "CRS        : %s\n",
+          md$crs
+        )
+      )
+
+    }
+
+    cat("\n")
+
+  }
+
+  #----------------------------------------------------------------------------
+  # Layer overview
+  #----------------------------------------------------------------------------
+  if("layer_info" %in% names(object)) {
+
+    cat("Layer overview\n")
+    cat("--------------\n")
+
+    print(
+      object$layer_info,
+      row.names = FALSE
+    )
+
+    cat("\n")
+
+  }
+
+  #----------------------------------------------------------------------------
+  # Statistics
+  #----------------------------------------------------------------------------
+  if("statistics" %in% names(object)) {
+
+    cat("Layer statistics\n")
+    cat("----------------\n")
+
+    print(
+      object$statistics,
+      row.names = FALSE
+    )
+
+    cat("\n")
+
+  }
+
+  invisible(object)
+
+}
+
+
+#==============================================================================
+# Create X, Y and CellID helper layers
+#------------------------------------------------------------------------------
+# INPUT
+#   rst : SpatRaster
+#
+# OUTPUT
+#   SpatRaster with layers:
+#     X
+#     Y
+#     CellID
+#==============================================================================
+
+create_helper_layers <- function(rst) {
+
+  stopifnot(
+    inherits(rst, "SpatRaster")
+  )
+
+  r_x  <- rst[[1]]
+  r_y  <- rst[[1]]
+  r_id <- rst[[1]]
+
+  xy <- terra::xyFromCell(
+    rst,
+    1:terra::ncell(rst)
+  )
+
+  terra::values(r_x) <- xy[, 1]
+  terra::values(r_y) <- xy[, 2]
+
+  terra::values(r_id) <- seq_len(
+    terra::ncell(rst)
+  )
+
+  names(r_x)  <- "X"
+  names(r_y)  <- "Y"
+  names(r_id) <- "CellID"
+
+  c(
+    r_x,
+    r_y,
+    r_id
+  )
+
+}
+
+
+#==============================================================================
+# Create statistics table for raster layers
+#------------------------------------------------------------------------------
+# INPUT
+#   rstack : SpatRaster
+#
+# OUTPUT
+#   data.frame
+#==============================================================================
+
+create_layer_statistics <- function(rstack) {
+
+  stopifnot(
+    inherits(rstack, "SpatRaster")
+  )
+
+  lst <- vector(
+    "list",
+    terra::nlyr(rstack)
+  )
+
+  for(i in seq_len(terra::nlyr(rstack))) {
+
+    r <- rstack[[i]]
+
+    v <- terra::values(
+      r,
+      mat = FALSE
+    )
+
+    v <- v[!is.na(v)]
+
+    if(length(v) == 0) {
+
+      lst[[i]] <- data.frame(
+        Layer = names(r),
+        N     = 0,
+        Min   = NA_real_,
+        Max   = NA_real_,
+        Mean  = NA_real_,
+        SD    = NA_real_,
+        stringsAsFactors = FALSE
+      )
+
+    } else {
+
+      lst[[i]] <- data.frame(
+        Layer = names(r),
+        N     = length(v),
+        Min   = min(v),
+        Max   = max(v),
+        Mean  = mean(v),
+        SD    = sd(v),
+        stringsAsFactors = FALSE
+      )
+
+    }
+
+  }
+
+  dplyr::bind_rows(lst)
+
+}
+
+
+#==============================================================================
+# Rasterize all attributes from a vector layer
+#------------------------------------------------------------------------------
+# Numeric attributes:
+#   Rasterized directly.
+#
+# Character/factor attributes:
+#   Converted to integer IDs first.
+#
+# OUTPUT
+#   list(
+#     rasters,
+#     lookups,
+#     layer_info
+#   )
+#==============================================================================
+
+rasterize_attributes <- function(
+    shp,
+    rst
+) {
+
+  stopifnot(
+    inherits(shp, "SpatVector"),
+    inherits(rst, "SpatRaster")
+  )
+
+  att <- terra::values(shp)
+
+  lookup_tables <- list()
+
+  raster_list <- list()
+
+  layer_info <- list()
+
+  #----------------------------------------------------------------------------
+  # Identify attribute types
+  #----------------------------------------------------------------------------
+  char_cols <- names(att)[
+    vapply(
+      att,
+      function(x)
+        is.character(x) || is.factor(x),
+      logical(1)
+    )
+  ]
+
+  num_cols <- names(att)[
+    vapply(
+      att,
+      function(x)
+        is.numeric(x) || is.integer(x),
+      logical(1)
+    )
+  ]
+
+  #----------------------------------------------------------------------------
+  # Rasterize categorical fields
+  #----------------------------------------------------------------------------
+  for(colname in char_cols) {
+
+    values_txt <- as.character(
+      att[[colname]]
+    )
+
+    values_unique <- sort(
+      unique(values_txt)
+    )
+
+    values_unique <- values_unique[
+      !is.na(values_unique)
+    ]
+
+    lut <- data.frame(
+      Code = seq_along(values_unique),
+      Text = values_unique,
+      stringsAsFactors = FALSE
+    )
+
+    idx <- match(
+      values_txt,
+      lut$Text
+    )
+
+    id_name <- paste0(
+      colname,
+      "_ID"
+    )
+
+    shp[[id_name]] <- idx
+
+    r <- terra::rasterize(
+      shp,
+      rst,
+      field = id_name,
+      background = NA
+    )
+
+    names(r) <- id_name
+
+    raster_list[[id_name]] <- r
+
+    lookup_tables[[colname]] <- lut
+
+    layer_info[[length(layer_info) + 1]] <-
+      data.frame(
+        Layer       = id_name,
+        Type        = "categorical",
+        SourceField = colname,
+        stringsAsFactors = FALSE
+      )
+
+  }
+
+  #----------------------------------------------------------------------------
+  # Rasterize numeric fields
+  #----------------------------------------------------------------------------
+  for(colname in num_cols) {
+
+    r <- terra::rasterize(
+      shp,
+      rst,
+      field = colname,
+      background = NA
+    )
+
+    names(r) <- colname
+
+    raster_list[[colname]] <- r
+
+    layer_info[[length(layer_info) + 1]] <-
+      data.frame(
+        Layer       = colname,
+        Type        = "numeric",
+        SourceField = colname,
+        stringsAsFactors = FALSE
+      )
+
+  }
+
+  #----------------------------------------------------------------------------
+  # Combine layers
+  #----------------------------------------------------------------------------
+  rast_stack <- terra::rast(
+    raster_list
+  )
+
+  layer_info <- dplyr::bind_rows(
+    layer_info
+  )
+
+  list(
+    rasters    = rast_stack,
+    lookups    = lookup_tables,
+    layer_info = layer_info
+  )
+
+}
+
+#==============================================================================
+# Create a new hm object
+#------------------------------------------------------------------------------
+# Internal constructor used throughout the package.
+#
+# All functions that create or modify an hm object should use this helper
+# rather than calling structure(..., class = "hm") directly.
+#
+# Advantages:
+#   - Ensures a consistent object structure.
+#   - Makes future validation easier.
+#   - Allows new elements to be added in a single place.
+#   - Ensures all hm-generating functions behave identically.
+#
+# Typical usage:
+#   hm_create()
+#   hm_read()
+#   hm_select()
+#   hm_subset()
+#
+# Returns
+#   Object of class "hm".
+#
+# Notes
+#   Raster layers are normally stored in wrapped form
+#   (terra::PackedSpatRaster) to allow safe serialization to RDS files.
+#   Functions that need raster operations should unwrap first:
+#
+#     hm$rasters <- terra::unwrap(hm$rasters)
+#
+#==============================================================================
+
+new_hm <- function(
+    rasters,
+    layer_info,
+    lookups,
+    statistics,
+    attributes,
+    metadata
+) {
+
+  structure(
+    list(
+      rasters    = rasters,
+      layer_info = layer_info,
+      lookups    = lookups,
+      statistics = statistics,
+      attributes = attributes,
+      metadata   = metadata
+    ),
+    class = "hm"
+  )
+
+}
+#==============================================================================
+# Return available variables
+#------------------------------------------------------------------------------
+# EXAMPLE
+#
+#   hm_get_variables(hm)
+#==============================================================================
+
+#' Get available variables
+#'
+#' Returns information about all raster layers stored in an hm object.
+#'
+#' @param hm Object of class \code{hm}.
+#'
+#' @return data.frame.
+#'
+#' @export
+hm_get_variables <- function(
+    hm
+) {
+
+  stopifnot(
+    inherits(hm, "hm")
+  )
+
+  hm$layer_info |>
+    dplyr::mutate(
+      SortOrder = dplyr::case_when(
+        Type == "numeric"     ~ 1,
+        Type == "categorical" ~ 2,
+        Type == "helper"      ~ 3,
+        TRUE                  ~ 99
+      )
+    ) |>
+    dplyr::arrange(
+      SortOrder,
+      Layer
+    ) |>
+    dplyr::select(
+      -SortOrder
+    )
+
+}
+
+
+#==============================================================================
+# Return metadata
+#------------------------------------------------------------------------------
+# EXAMPLE
+#
+#   hm_get_metadata(hm)
+#==============================================================================
+
+#' Get metadata
+#'
+#' Returns metadata associated with an hm object.
+#'
+#' @param hm Object of class \code{hm}.
+#'
+#' @return A list containing metadata.
+#'
+# @examples
+# hm_get_metadata(hm)
+#
+#' @export
+hm_get_metadata <- function(hm) {
+
+  stopifnot(
+    inherits(hm, "hm")
+  )
+
+  hm$metadata
+
+}
+
+#==============================================================================
+# Return layer statistics
+#------------------------------------------------------------------------------
+# EXAMPLE
+#
+#   hm_get_statistics(hm)
+#==============================================================================
+
+#' Get layer statistics
+#'
+#' Returns descriptive statistics for all raster layers.
+#'
+#' @param hm Object of class \code{hm}.
+#'
+#' @return A data.frame.
+#'
+# @examples
+# hm_get_statistics(hm)
+#'
+#' @export
+hm_get_statistics <- function(hm) {
+
+  stopifnot(
+    inherits(hm, "hm")
+  )
+
+  hm$statistics
+
+}
+
+#==============================================================================
+# Return all lookup tables
+#------------------------------------------------------------------------------
+# EXAMPLE
+#
+#   hm_get_lookups(hm)
+#==============================================================================
+
+#' Get lookup tables
+#'
+#' Returns all lookup tables stored in an hm object.
+#'
+#' Lookup tables are used to translate categorical codes
+#' back into their original text values.
+#'
+#' @param hm Object of class \code{hm}.
+#'
+#' @return A named list of lookup tables.
+#'
+# @examples
+# hm_get_lookups(hm)
+#'
+#' @export
+hm_get_lookups <- function(hm) {
+
+  stopifnot(
+    inherits(hm, "hm")
+  )
+
+  hm$lookups
+
+}
+
+#==============================================================================
+# Return a single lookup table
+#------------------------------------------------------------------------------
+# EXAMPLE
+#
+#   hm_get_lookup(
+#     hm,
+#     "Landgebruik"
+#   )
+#==============================================================================
+
+#' Get a lookup table
+#'
+#' Returns a single lookup table.
+#'
+#' @param hm Object of class \code{hm}.
+#' @param variable Original categorical variable name.
+#'
+#' @return A data.frame.
+#'
+# @examples
+# hm_get_lookup(
+#   hm,
+#   "Landgebruik"
+# )
+#'
+#' @export
+hm_get_lookup <- function(
+    hm,
+    variable
+) {
+
+  stopifnot(
+    inherits(hm, "hm")
+  )
+
+  if(
+    !(variable %in% names(hm$lookups))
+  ) {
+
+    stop(
+      sprintf(
+        "Lookup table '%s' does not exist.",
+        variable
+      )
+    )
+
+  }
+
+  hm$lookups[[variable]]
+
+}
+
+#==============================================================================
+# Return original shape attributes
+#------------------------------------------------------------------------------
+# EXAMPLE
+#
+#   att <- hm_get_attributes(hm)
+#==============================================================================
+
+#' Get original attributes
+#'
+#' Returns the original attribute table of the input vector layer.
+#'
+#' @param hm Object of class \code{hm}.
+#'
+#' @return A data.frame.
+#'
+# @examples
+# att <- hm_get_attributes(hm)
+#'
+#' @export
+hm_get_attributes <- function(hm) {
+
+  stopifnot(
+    inherits(hm, "hm")
+  )
+
+  hm$attributes
+
+}
+
+
+#' Get variable type
+#'
+#' Returns the type of a layer.
+#'
+#' @param hm Object of class \code{hm}.
+#' @param variable Layer name.
+#'
+#' @return Character string.
+#'
+#' @export
+hm_get_variable_type <- function(
+    hm,
+    variable
+) {
+
+  stopifnot(
+    inherits(hm, "hm")
+  )
+
+  idx <- match(
+    variable,
+    hm$layer_info$Layer
+  )
+
+  if(is.na(idx)) {
+
+    stop(
+      sprintf(
+        "Variable '%s' does not exist.",
+        variable
+      )
+    )
+
+  }
+
+  hm$layer_info$Type[idx]
+
+}
+
+
+

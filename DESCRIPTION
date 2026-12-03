@@ -1,0 +1,29 @@
+Package: hmtools
+Type: Package
+Title: Tools for Creating and Analysing Habitat Maps from Raster Data
+Version: 2026.08.18
+Authors@R: 
+    person(given = "Kees",
+           family = "van Immerzeel",
+           role = c("aut", "cre"),
+           email = "c.h.van.immerzeel@gmail.com",
+           comment = c(ORCID = "https://orcid.org/0000-0003-0926-3248"))
+Description: Provides an S3 class ('hm') and a set of functions for building,
+    inspecting, and analysing raster-based habitat maps. Vector attributes are
+    rasterized onto a reference grid and stored together with lookup tables and
+    layer metadata. Spatial data can be exported as a tidy data frame suitable
+    for statistical modelling. Clustering workflows are supported through
+    k-means helpers including elbow-curve analysis for selecting the number of
+    clusters.
+License: Artistic-2.0
+Encoding: UTF-8
+RoxygenNote: 7.3.3
+Suggests: 
+    knitr,
+    rmarkdown
+VignetteBuilder: knitr
+Imports: 
+    dplyr,
+    rlang,
+    stats,
+    terra
