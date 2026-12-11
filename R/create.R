@@ -327,56 +327,6 @@ hm_create_from_raster <- function(
 }
 
 #==============================================================================
-# Set one or more numeric layers as categorical
-#------------------------------------------------------------------------------
-# INPUT
-#   hm       : object of class "hm"
-#   layers   : character vector of layer names to reclassify
-#   lookups  : optional named list of lookup tables (data.frame with columns
-#              Code (integer) and Text (character)).
-#              - If supplied for a layer, that lookup table is used as-is.
-#              - If omitted for a layer, a lookup table is auto-generated
-#                from the unique non-NA integer values in the raster layer.
-#
-# OUTPUT
-#   object of class "hm" (invisibly)
-#
-# EXAMPLES
-#
-#   # Minimal; auto-generate lookup tables from raster values
-#   hm <- hm_set_categorical(hm, c("Bodem", "Landgebruik"))
-#
-#   # With explicit lookup tables for all layers
-#   hm <- hm_set_categorical(
-#     hm,
-#     layers  = c("Bodem", "Landgebruik"),
-#     lookups = list(
-#       Bodem = data.frame(
-#         Code = 1:3,
-#         Text = c("Zand", "Klei", "Veen"),
-#         stringsAsFactors = FALSE
-#       ),
-#       Landgebruik = data.frame(
-#         Code = 1:4,
-#         Text = c("Bos", "Grasland", "Water", "Bebouwing"),
-#         stringsAsFactors = FALSE
-#       )
-#     )
-#   )
-#
-#   # Mixed; lookup for one layer, auto-generate for the other
-#   hm <- hm_set_categorical(
-#     hm,
-#     layers  = c("Bodem", "Landgebruik"),
-#     lookups = list(
-#       Bodem = data.frame(
-#         Code = 1:3,
-#         Text = c("Zand", "Klei", "Veen"),
-#         stringsAsFactors = FALSE
-#       )
-#     )
-#   )
-#==============================================================================
 
 #' Set one or more layers as categorical
 #'
@@ -528,3 +478,237 @@ hm_set_categorical <- function(
   invisible(hm)
 
 }
+
+#==============================================================================
+# hm_add_rasters
+#
+# Add one or more raster layers to an existing hm object.
+#
+# INPUT
+#   hm             : object of class "hm"
+#   rasters        : Single SpatRaster / filename, OR a list / character vector
+#                    of multiple SpatRasters / filenames. All must share the
+#                    same grid as the existing hm object (CRS, extent,
+#                    resolution).
+#   layer_types    : Optional named character vector to override the default
+#                    "numeric" type for specific layers.
+#                    E.g. c(Bodem = "categorical", Landgebruik = "categorical")
+#   lookups        : Optional named list of lookup tables (data.frames with
+#                    columns Code and Text) for categorical layers.
+#   overwrite      : If TRUE, silently replace any existing layer with the
+#                    same name. If FALSE (default), stop with an error.
+#
+# OUTPUT
+#   object of class "hm" (invisibly)
+#
+# EXAMPLES
+#   # Add a single raster file
+#   hm <- hm_add_rasters(hm, "slope.tif")
+#
+#   # Add multiple rasters
+#   hm <- hm_add_rasters(hm, c("slope.tif", "aspect.tif"))
+#
+#   # Add a categorical raster with a lookup table
+#   hm <- hm_add_rasters(
+#     hm,
+#     "bodem.tif",
+#     layer_types = c(Bodem = "categorical"),
+#     lookups     = list(
+#       Bodem = data.frame(
+#         Code = 1:3,
+#         Text = c("Zand", "Klei", "Veen"),
+#         stringsAsFactors = FALSE
+#       )
+#     )
+#   )
+#==============================================================================
+
+#' Add raster layer(s) to an existing hm object
+#'
+#' Appends one or more raster layers to an existing \code{hm} object.
+#' All new rasters must share the same grid (CRS, extent, resolution) as
+#' the existing object.
+#'
+#' @param hm Object of class \code{hm}.
+#' @param rasters A \code{SpatRaster}, a filename, or a list / character
+#'   vector of \code{SpatRaster} objects or filenames.
+#' @param layer_types Optional named character vector. Override the default
+#'   \code{"numeric"} type for specific layer names.
+#'   E.g. \code{c(Bodem = "categorical")}.
+#' @param lookups Optional named list of lookup tables (\code{data.frame}
+#'   with columns \code{Code} and \code{Text}) for categorical layers.
+#' @param overwrite Logical. If \code{TRUE}, replace any existing layer
+#'   with the same name. If \code{FALSE} (default), stop with an error.
+#'
+#' @return Object of class \code{hm} (invisibly).
+#'
+#' @export
+hm_add_rasters <- function(
+    hm,
+    rasters,
+    layer_types = NULL,
+    lookups     = NULL,
+    overwrite   = FALSE
+) {
+
+  stopifnot(inherits(hm, "hm"))
+
+  #----------------------------------------------------------------------------
+  # Normalise input: always produce a list of SpatRasters
+  #----------------------------------------------------------------------------
+  if (inherits(rasters, "SpatRaster") || is.character(rasters)) {
+    rasters <- list(rasters)
+  }
+
+  stopifnot(is.list(rasters))
+
+  raster_list <- lapply(rasters, function(r) {
+    if (is.character(r)) {
+      terra::rast(r)
+    } else {
+      stopifnot(inherits(r, "SpatRaster"))
+      r
+    }
+  })
+
+  #----------------------------------------------------------------------------
+  # Stack the new layers into one SpatRaster.
+  # terra::c() will error if grids are incompatible.
+  #----------------------------------------------------------------------------
+  new_stack <- do.call(c, raster_list)
+
+  #----------------------------------------------------------------------------
+  # Validate that the new grid matches the existing hm object
+  #----------------------------------------------------------------------------
+  existing_rasters <- hm_as_raster(hm)
+  ref              <- existing_rasters[[1]]
+
+  if (!terra::compareGeom(ref, new_stack, stopOnError = FALSE)) {
+    stop(
+      "hm_add_rasters: new raster(s) do not share the same grid ",
+      "(CRS, extent, resolution) as the existing hm object."
+    )
+  }
+
+  #----------------------------------------------------------------------------
+  # Check for name conflicts
+  #----------------------------------------------------------------------------
+  new_names      <- names(new_stack)
+  existing_names <- names(existing_rasters)
+  conflicts      <- intersect(new_names, existing_names)
+
+  if (length(conflicts) > 0) {
+
+    if (!overwrite) {
+      stop(sprintf(
+        "hm_add_rasters: layer(s) already exist in hm object: %s. ",
+        "Use overwrite = TRUE to replace them.",
+        paste(conflicts, collapse = ", ")
+      ))
+    }
+
+    # Drop conflicting layers from the existing stack
+    keep             <- setdiff(existing_names, conflicts)
+    existing_rasters <- existing_rasters[[keep]]
+    hm$layer_info    <- hm$layer_info[
+      hm$layer_info$Layer %in% keep, ,
+      drop = FALSE
+    ]
+
+    # Drop conflicting lookups
+    if (!is.null(hm$lookups)) {
+      hm$lookups[conflicts] <- NULL
+    }
+  }
+
+  #----------------------------------------------------------------------------
+  # Build layer_info for the new layers
+  # Default type is "numeric"; override with layer_types where supplied.
+  #----------------------------------------------------------------------------
+  new_layer_info <- data.frame(
+    Layer            = new_names,
+    Type             = "numeric",
+    SourceField      = new_names,
+    stringsAsFactors = FALSE
+  )
+
+  if (!is.null(layer_types)) {
+
+    stopifnot(is.character(layer_types), !is.null(names(layer_types)))
+
+    for (lname in names(layer_types)) {
+
+      idx <- match(lname, new_layer_info$Layer)
+
+      if (!is.na(idx)) {
+        new_layer_info$Type[idx] <- layer_types[[lname]]
+      } else {
+        warning(sprintf(
+          "hm_add_rasters: layer_types: layer '%s' not found in new rasters; ignored.",
+          lname
+        ))
+      }
+    }
+  }
+
+  #----------------------------------------------------------------------------
+  # Validate and merge lookups
+  #----------------------------------------------------------------------------
+  if (is.null(lookups)) {
+    lookups <- list()
+  } else {
+    stopifnot(is.list(lookups), !is.null(names(lookups)))
+  }
+
+  merged_lookups <- c(hm$lookups, lookups)
+
+  #----------------------------------------------------------------------------
+  # Merge raster stacks and layer_info
+  # Insert new layers before helper layers so helpers remain at the end.
+  #----------------------------------------------------------------------------
+  helper_mask    <- hm$layer_info$Type == "helper"
+  pre_helper     <- hm$layer_info[!helper_mask, , drop = FALSE]
+  helper_info    <- hm$layer_info[ helper_mask, , drop = FALSE]
+
+  if (any(helper_mask)) {
+
+    helper_layers    <- existing_rasters[[helper_info$Layer]]
+    non_helper_rasts <- existing_rasters[[pre_helper$Layer]]
+
+    merged_stack <- c(non_helper_rasts, new_stack, helper_layers)
+
+  } else {
+
+    merged_stack <- c(existing_rasters, new_stack)
+
+  }
+
+  merged_layer_info <- rbind(
+    pre_helper,
+    new_layer_info,
+    helper_info
+  )
+
+  row.names(merged_layer_info) <- NULL
+
+  #----------------------------------------------------------------------------
+  # Recompute statistics
+  #----------------------------------------------------------------------------
+  statistics <- create_layer_statistics(merged_stack)
+
+  #----------------------------------------------------------------------------
+  # Update metadata
+  #----------------------------------------------------------------------------
+  hm$metadata$nlayers <- terra::nlyr(merged_stack)
+
+  #----------------------------------------------------------------------------
+  # Store results back into the hm object
+  #----------------------------------------------------------------------------
+  hm$rasters    <- terra::wrap(merged_stack)
+  hm$layer_info <- merged_layer_info
+  hm$lookups    <- merged_lookups
+  hm$statistics <- statistics
+
+  invisible(hm)
+}
+

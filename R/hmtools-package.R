@@ -13,7 +13,6 @@
 #' \itemize{
 #'   \item \code{\link{hm_create}}             — create a new \code{hm} object from a vector layer
 #'   \item \code{\link{hm_create_from_raster}} — create a new \code{hm} object from raster file(s)
-#'   \item \code{\link{hm_set_categorical}}    — reclassify numeric layer(s) as categorical
 #'   \item \code{\link{hm_read}}               — read an \code{hm} object from disk
 #'   \item \code{\link{hm_write}}              — write an \code{hm} object to disk
 #' }
@@ -23,6 +22,12 @@
 #'   \item \code{\link{hm_wrap}}       — wrap an \code{hm} object for serialisation
 #'   \item \code{\link{hm_unwrap}}     — restore a wrapped \code{hm} object
 #'   \item \code{\link{is_hm_wrapped}} — test whether an \code{hm} object is wrapped
+#' }
+#'
+#' @section Modifying a habitat map:
+#' \itemize{
+#'   \item \code{\link{hm_add_rasters}}    — add one or more raster layers to an existing \code{hm} object
+#'   \item \code{\link{hm_set_categorical}} — reclassify numeric layer(s) as categorical
 #' }
 #'
 #' @section Inspecting a habitat map:
