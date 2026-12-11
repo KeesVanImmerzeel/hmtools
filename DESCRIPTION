@@ -28,4 +28,6 @@ Imports:
     dplyr,
     rlang,
     stats,
-    terra
+    terra,
+    ranger,
+    ggplot2

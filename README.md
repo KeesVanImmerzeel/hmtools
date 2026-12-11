@@ -7,6 +7,7 @@
 - Landscape classification
 - Machine learning
 - Clustering
+- Supervised classification (Random Forest)
 - Spatial statistics
 
 The package stores all raster layers, metadata, lookup tables and statistics in a single object of class `hm`.
@@ -21,6 +22,7 @@ Create an `hm` object from:
 
 - a vector layer (shape)
 - a reference raster
+- one or more existing raster files (`hm_create_from_raster`)
 
 For every attribute:
 
@@ -34,12 +36,48 @@ Additional helper layers are created:
 - `Y`
 - `CellID`
 
-Example:
+Example from vector:
 
 ```r
 hm <- hm_create(
     shp    = "SoilMap.shp",
     raster = "ReferenceRaster.tif"
+)
+```
+
+Example from raster file(s):
+
+```r
+hm <- hm_create_from_raster(
+    files = c("AHN.tif", "Slope.tif")
+)
+```
+
+---
+
+## Validation
+
+Validate the internal consistency of an hm object.
+
+```r
+report <- hm_validate(hm)
+
+print(report)
+```
+
+
+Individual checks:
+
+
+```r
+hm_check_grid_alignment(hm)
+
+hm_check_categorical(hm)
+
+hm_check_completeness(
+    hm,
+    layers    = c("AHN", "Slope"),
+    threshold = 0.5
 )
 ```
 
@@ -151,13 +189,67 @@ The package includes support for k-means clustering.
 Typical workflow:
 
 ```r
-vars <- c(
-    "AHN",
-    "Slope",
-    "Bodem_ID",
-    "Landgebruik_ID"
+library(hmtools)
+
+# Create hm object
+hm <- hm_create(
+    shp    = "Environment.shp",
+    raster = "ReferenceRaster.tif"
+)
+
+# Inspect variables
+hm_get_variables(hm)
+
+# Convert to dataframe
+df <- hm_to_dataframe(
+    hm,
+    decode_ids = TRUE
+)
+
+# Run clustering
+result <- hm_cluster(
+    hm,
+    layers = c(
+        "AHN",
+        "Slope",
+        "Landgebruik_ID"
+    ),
+    k = 8
+)
+
+terra::plot(result$raster)
+
+# Run Random Forest prediction
+rf_result <- hm_rf_predict(
+    hm,
+    target     = "Habitattype_ID",
+    predictors = c("AHN", "Slope", "Bodem_ID"),
+    num_trees  = 500
+)
+
+terra::plot(rf_result$raster)
+hm_rf_plot_importance(rf_result)
+
+# Save object
+hm_write(
+    hm,
+    "Environment.rds"
 )
 ```
+
+
+Use hm_cluster_safe() to automatically verify data completeness before clustering:
+
+
+```r
+result <- hm_cluster_safe(
+    hm,
+    layers    = c("AHN", "Slope", "Bodem_ID"),
+    k         = 8,
+    threshold = 0.5
+)
+```
+
 
 Determine a suitable number of clusters:
 
@@ -205,6 +297,74 @@ r_cluster <- hm_kmeans_raster(
 )
 
 terra::plot(r_cluster)
+```
+
+---
+
+## Random Forest prediction
+
+Supervised classification of a categorical target layer using the
+ranger package.
+
+```r
+result <- hm_rf_predict(
+    hm,
+    target     = "Habitattype_ID",
+    predictors = c(
+        "Bodem_ID",
+        "Landgebruik_ID",
+        "AHN",
+        "Slope"
+    ),
+    num_trees  = 500
+)
+
+print(result)
+terra::plot(result$raster)
+hm_rf_plot_importance(result)
+```
+
+# Building blocks
+
+Train a model:
+
+```r
+rf <- hm_rf(
+    hm,
+    target     = "Habitattype_ID",
+    predictors = c("AHN", "Slope", "Bodem_ID"),
+    num_trees  = 500,
+    importance = "impurity"
+)
+```
+
+Apply the model to produce a prediction raster:
+
+```r
+r_pred <- hm_rf_raster(
+    hm,
+    rf
+)
+```
+
+Extract and plot variable importance:
+
+```r
+imp <- hm_rf_importance(rf)
+
+hm_rf_plot_importance(rf)
+```
+
+Assess prediction accuracy:
+
+```r
+acc <- hm_predict_accuracy(
+    observed  = df$Habitattype_ID,
+    predicted = terra::values(r_pred)
+)
+
+acc$accuracy
+acc$confusion
 ```
 
 ---
@@ -263,6 +423,8 @@ hm
 +-- attributes
 +-- metadata
 ```
+
+---
 
 ## rasters
 
@@ -410,7 +572,6 @@ Planned extensions include:
 - PCA
 - Hierarchical clustering
 - Self-organizing maps (SOM)
-- Random forest modelling
 - XGBoost
 - Correlation analysis
 - Variable importance analysis
@@ -423,6 +584,5 @@ Planned extensions include:
 
 Kees van Immerzeel
 
-Consultant VI
 
 2026
